@@ -1,0 +1,180 @@
+.accessibility-tools {
+  --accessibility-ink: var(--navy, #193b51);
+  --accessibility-border: var(--line, #cbd5e1);
+  --accessibility-option: var(--pale, #f2f8fc);
+  position: fixed;
+  left: max(18px, env(safe-area-inset-left));
+  bottom: max(18px, env(safe-area-inset-bottom));
+  z-index: 2000;
+  color: var(--accessibility-ink);
+  font: 16px/1.5 Arial, sans-serif;
+}
+
+.accessibility-toggle {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  padding: 0;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: var(--accessibility-ink);
+  color: #fff;
+  box-shadow: 0 3px 16px #0003;
+  cursor: pointer;
+}
+
+.accessibility-panel {
+  box-sizing: border-box;
+  width: min(310px, calc(100vw - 36px));
+  max-height: calc(100vh - 100px);
+  max-height: calc(100dvh - 100px - env(safe-area-inset-bottom));
+  margin-bottom: 12px;
+  padding: 18px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--accessibility-border);
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 12px 40px #0003;
+}
+
+.accessibility-panel[hidden] {
+  display: none;
+}
+
+.accessibility-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.accessibility-heading h2 {
+  margin: 0;
+  color: inherit;
+  font: 700 18px/1.3 Arial, sans-serif;
+  letter-spacing: normal;
+}
+
+.accessibility-heading button {
+  display: grid;
+  place-items: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: var(--accessibility-option);
+  color: inherit;
+  font: 24px/1 Arial, sans-serif;
+  cursor: pointer;
+}
+
+.accessibility-options {
+  display: grid;
+  gap: 6px;
+}
+
+.accessibility-options button {
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid var(--accessibility-border);
+  border-radius: 8px;
+  background: var(--accessibility-option);
+  color: var(--accessibility-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.accessibility-options button[aria-pressed="true"] {
+  border-color: var(--accessibility-ink);
+  background: var(--accessibility-ink);
+  color: #fff;
+}
+
+.accessibility-options button[aria-disabled="true"] {
+  opacity: .55;
+  cursor: default;
+}
+
+.accessibility-status {
+  margin: 14px 0 0;
+  color: inherit;
+  font: 14px/1.4 Arial, sans-serif;
+}
+
+.accessibility-tools button:focus-visible {
+  outline: 3px solid var(--focus, #2581b7);
+  outline-offset: 3px;
+}
+
+body.accessibility-underline a {
+  text-decoration: underline !important;
+  text-underline-offset: .2em !important;
+}
+
+body.accessibility-readable > :not(.accessibility-tools)
+  :is(h1, h2, h3, h4, h5, h6, p, a, button, label, legend, input, select, textarea, li, span, em, strong, summary) {
+  font-family: Arial, Helvetica, sans-serif !important;
+  letter-spacing: normal !important;
+}
+
+body[data-accessibility-mode="grayscale"] > :is(header, main, section, footer, dialog) {
+  filter: grayscale(1);
+}
+
+body[data-accessibility-mode="negative"] > :is(header, main, section, footer, dialog) {
+  filter: invert(1) hue-rotate(180deg);
+}
+
+body[data-accessibility-mode="high"] {
+  --accessibility-page-bg: #000;
+  --accessibility-page-text: #fff;
+  --accessibility-page-link: #ffe070;
+}
+
+body[data-accessibility-mode="light"] {
+  --accessibility-page-bg: #fff;
+  --accessibility-page-text: #15283a;
+  --accessibility-page-link: #10477d;
+}
+
+body:is([data-accessibility-mode="high"], [data-accessibility-mode="light"]) {
+  background: var(--accessibility-page-bg);
+}
+
+body:is([data-accessibility-mode="high"], [data-accessibility-mode="light"]) > :is(header, main, section, footer, dialog),
+body:is([data-accessibility-mode="high"], [data-accessibility-mode="light"]) > :not(.accessibility-tools)
+  :is(section, article, header, footer, aside, nav, dialog, fieldset, button, input, select, textarea, .button, .nav-panel) {
+  background: var(--accessibility-page-bg) !important;
+  color: var(--accessibility-page-text) !important;
+}
+
+body:is([data-accessibility-mode="high"], [data-accessibility-mode="light"]) > :not(.accessibility-tools)
+  :is(h1, h2, h3, h4, h5, h6, p, span, label, legend, summary, em, strong, small, li, dt, dd) {
+  color: var(--accessibility-page-text) !important;
+}
+
+body:is([data-accessibility-mode="high"], [data-accessibility-mode="light"]) > :not(.accessibility-tools) a {
+  color: var(--accessibility-page-link) !important;
+  text-decoration: underline !important;
+}
+
+/* Keep text legible over page artwork in either contrast preset. */
+body:is([data-accessibility-mode="high"], [data-accessibility-mode="light"])
+  :is(.hero-inner, .story-chapters, .rental-hero > .wrap > div, .blog-hero-copy, .blog-card-copy) {
+  background: var(--accessibility-page-bg) !important;
+}
+
+@media (forced-colors: active) {
+  .accessibility-tools button {
+    border: 1px solid ButtonText;
+  }
+
+  .accessibility-options button[aria-pressed="true"] {
+    border: 2px solid Highlight;
+  }
+}

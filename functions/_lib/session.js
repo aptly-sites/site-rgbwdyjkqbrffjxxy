@@ -1,3 +1,5 @@
+import { contactsByEmail } from './aptly.js';
+import { matchingContactIds } from './contact-auth.js';
 import { HttpError, json } from './http.js';
 import { seal, unseal } from './crypto.js';
 
@@ -43,6 +45,9 @@ export const clearSession = request => cookieHeader(request, '', 0);
 export async function withSession(context, run) {
   const { env, request } = context;
   const session = await readSession(env, request);
+  const matchingIds = matchingContactIds(await contactsByEmail(env, session.email), session.email);
+  session.contactIds = session.contactIds.filter(id => matchingIds.includes(id));
+  if (!session.contactIds.length) throw new HttpError(401, 'Verify your access to continue.');
   const refreshed = await issueSession(env, request, session.contactIds, session.email, session.started);
   const result = await run({ session, expiresAt: refreshed.expiresAt });
   if (result instanceof Response) {

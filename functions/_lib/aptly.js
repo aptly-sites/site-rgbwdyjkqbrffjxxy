@@ -5,6 +5,8 @@ const idPattern = /^[A-Za-z0-9]{8,40}$/;
 
 export const ownerBoard = 'tkQT4j6xQw7LQvupq';
 export const propertyBoard = 'ZDHsGNbryfnYpjofR';
+export const ownerBoardId = env => checkedId(env.REDSAIL_OWNER_BOARD_ID || ownerBoard);
+export const propertyBoardId = env => checkedId(env.REDSAIL_PROPERTY_BOARD_ID || propertyBoard);
 
 export class AptlyError extends Error {
   constructor(status, label) {

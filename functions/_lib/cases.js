@@ -1,6 +1,6 @@
 import { cleanAnswers, maxFilesPerField, steps, validateStep } from '../../schema.mjs';
 import {
-  AptlyError, contactsByEmail, fieldKey, getCard, listCards, ownerBoard, propertyBoard, saveCard, saveContact,
+  AptlyError, contactsByEmail, fieldKey, getCard, listCards, ownerBoardId, propertyBoardId, saveCard, saveContact,
 } from './aptly.js';
 import {
   addDraftFile, claimSubmission, deleteDraft, draftFiles, failSubmission, finishSubmission,
@@ -18,7 +18,7 @@ const linkFallback = 'i9iFLph4cz33BBdWN';
 export const followUpLabel = 'Portal follow-ups';
 
 const text = value => (typeof value === 'string' ? value : '');
-const linkKey = env => fieldKey(env, propertyBoard, linkLabel, linkFallback);
+const linkKey = env => fieldKey(env, propertyBoardId(env), linkLabel, linkFallback);
 
 /** RedSail has confirmed the legal entity and the management agreement is fully signed. */
 const ownerReady = owner => !owner.archived && owner.msaSignStatus === 'Fully signed' &&
@@ -28,7 +28,7 @@ const ownerCanEdit = owner => owner.ownerRelationship === 'New entity' && stages
 
 async function linkedOwnerIds(env, property, key) {
   if (Array.isArray(property[key])) return property[key].map(link => link?._id).filter(Boolean);
-  const full = await getCard(env, propertyBoard, property._id);
+  const full = await getCard(env, propertyBoardId(env), property._id);
   return [].concat(full[key] ?? []).map(link => link?._id).filter(Boolean);
 }
 
@@ -40,12 +40,12 @@ async function linkedOwnerIds(env, property, key) {
 export async function findCases(env, contactIds) {
   const owners = new Map();
   for (const contactId of contactIds) {
-    const cards = await listCards(env, ownerBoard, [{ fieldUuid: 'ownerPrimaryContact', operator: 'equal', value: { _id: contactId } }]);
-    for (const card of cards) if (ownerReady(card)) owners.set(card._id, card);
+    const cards = await listCards(env, ownerBoardId(env), [{ fieldUuid: 'ownerPrimaryContact', operator: 'equal', value: { _id: contactId } }]);
+    for (const card of cards) if (ownerReady(card) && personIds(card.ownerPrimaryContact).includes(contactId)) owners.set(card._id, card);
   }
   if (!owners.size) return [];
   const key = await linkKey(env);
-  const properties = await listCards(env, propertyBoard, [{ fieldUuid: 'stage', operator: 'anyIn', value: stages.propertyListed }], { pageSize: 200, maxPages: 10 });
+  const properties = await listCards(env, propertyBoardId(env), [{ fieldUuid: 'stage', operator: 'anyIn', value: stages.propertyListed }], { pageSize: 200, maxPages: 10 });
   const cases = [];
   for (const property of properties) {
     if (property.archived) continue;
@@ -66,7 +66,7 @@ export const caseSummary = ({ property, owner }) => ({
 export async function loadCase(env, session, propertyId) {
   let property;
   try {
-    property = await getCard(env, propertyBoard, propertyId);
+    property = await getCard(env, propertyBoardId(env), propertyId);
   } catch (error) {
     if (error instanceof AptlyError && [403, 404].includes(error.status)) throw unavailableError();
     throw error;
@@ -76,7 +76,7 @@ export async function loadCase(env, session, propertyId) {
   for (const ownerId of await linkedOwnerIds(env, property, key)) {
     let owner;
     try {
-      owner = await getCard(env, ownerBoard, ownerId);
+      owner = await getCard(env, ownerBoardId(env), ownerId);
     } catch (error) {
       if (error instanceof AptlyError && [403, 404].includes(error.status)) continue;
       throw error;
@@ -84,7 +84,8 @@ export async function loadCase(env, session, propertyId) {
     const contactId = personIds(owner?.ownerPrimaryContact).find(id => session.contactIds.includes(id));
     if (!owner || !contactId || !ownerReady(owner)) continue;
     const contacts = await contactsByEmail(env, session.email);
-    const contact = contacts.find(candidate => candidate._id === contactId) ?? { _id: contactId };
+    const contact = contacts.find(candidate => candidate._id === contactId);
+    if (!contact) continue;
     const ownerEditable = ownerCanEdit(owner);
     return { property, owner, contact, contactId, ownerEditable, engagement: buildEngagement({ owner, property, contact, ownerEditable }) };
   }
@@ -170,14 +171,14 @@ export async function submitCase(env, found, input) {
   if (answers.hoaContactEmail && !prior?.hoaContactId) hoaMatch = (await contactsByEmail(env, answers.hoaContactEmail)).length > 0;
 
   const plan = proposeSubmission({ engagement, answers, files, property, owner, ownerEditable, documents, hoaMatch, now: new Date().toISOString() });
-  const followUpKey = await fieldKey(env, propertyBoard, followUpLabel, null);
+  const followUpKey = await fieldKey(env, propertyBoardId(env), followUpLabel, null);
   if (plan.followUps.length && !followUpKey) {
     console.error('portal error', 'MissingField', '', followUpLabel);
     throw new HttpError(503, 'The owner portal is not fully set up yet. Contact RedSail.');
   }
 
   // Another request may have finished this submission since the page was loaded; never write over it.
-  const alreadyReview = async () => (await getCard(env, propertyBoard, property._id)).stage === stages.review;
+  const alreadyReview = async () => (await getCard(env, propertyBoardId(env), property._id)).stage === stages.review;
   if (prior?.status === 'done') {
     if (await alreadyReview()) return;
     await reopenSubmission(env, property._id);
@@ -186,7 +187,7 @@ export async function submitCase(env, found, input) {
     throw new HttpError(409, 'Your submission is already being processed. Wait a moment, then refresh this page.');
   }
   try {
-    const fresh = await getCard(env, propertyBoard, property._id);
+    const fresh = await getCard(env, propertyBoardId(env), property._id);
     if (fresh.stage === stages.review) {
       // Lost a race with a finished submission: put its record back and leave the cards alone.
       await finishSubmission(env, property._id, fresh.propertyIntakeSubmittedAt ?? null, prior?.followUps ?? []).catch(() => {});
@@ -211,8 +212,8 @@ export async function submitCase(env, found, input) {
       hoaIds = [hoaId, ...hoaIds.filter(id => id !== hoaId)];
     }
 
-    if (plan.ownerChanges) await saveCard(env, ownerBoard, { _id: owner._id, ...plan.ownerChanges });
-    await saveCard(env, propertyBoard, {
+    if (plan.ownerChanges) await saveCard(env, ownerBoardId(env), { _id: owner._id, ...plan.ownerChanges });
+    await saveCard(env, propertyBoardId(env), {
       _id: property._id,
       ...plan.propertyChanges,
       ...(plan.hoa ? { hoaContacts: hoaIds.map(_id => ({ _id })) } : {}),

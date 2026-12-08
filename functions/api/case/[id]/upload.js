@@ -1,5 +1,5 @@
 import { fileFields, maxFilesPerField } from '../../../../schema.mjs';
-import { propertyBoard, uploadCardFile, AptlyError } from '../../../_lib/aptly.js';
+import { propertyBoardId, uploadCardFile, AptlyError } from '../../../_lib/aptly.js';
 import { loadCase, recordUpload } from '../../../_lib/cases.js';
 import { allow, draftFiles } from '../../../_lib/db.js';
 import { checkUpload, maxFileBytes, readBody } from '../../../_lib/files.js';
@@ -28,7 +28,7 @@ export const onRequest = handle('POST', context => withSession(context, async ({
   const upload = await checkUpload(form.get('file'));
   let stored;
   try {
-    stored = await uploadCardFile(env, propertyBoard, found.property._id, upload);
+    stored = await uploadCardFile(env, propertyBoardId(env), found.property._id, upload);
   } catch (error) {
     if (error instanceof AptlyError && error.status === 400) throw new HttpError(415, 'That file could not be accepted. Try a PDF, JPG, PNG, HEIC or DOCX file.');
     throw error;

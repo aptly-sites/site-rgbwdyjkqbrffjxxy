@@ -13,6 +13,9 @@ const tables = [
   `CREATE TABLE IF NOT EXISTS submissions (
     property_id TEXT PRIMARY KEY, status TEXT NOT NULL, started_ms INTEGER NOT NULL,
     submitted_at TEXT, hoa_contact_id TEXT, follow_ups TEXT)`,
+  `CREATE TABLE IF NOT EXISTS owner_intakes (
+    board_id TEXT NOT NULL, contact_id TEXT NOT NULL, card_id TEXT, claimed_at INTEGER NOT NULL,
+    PRIMARY KEY (board_id, contact_id))`,
   'CREATE TABLE IF NOT EXISTS limits (key TEXT NOT NULL, at INTEGER NOT NULL)',
   'CREATE INDEX IF NOT EXISTS limits_key ON limits (key, at)',
   `CREATE TABLE IF NOT EXISTS challenges (
@@ -55,17 +58,21 @@ export async function getDraft(env, propertyId) {
 }
 
 /** Compare-and-swap on the revision. Returns false when another save won. */
-export async function saveDraft(env, propertyId, revision, { step, furthestStep, answers }) {
+export async function saveDraft(env, propertyId, revision, { step, furthestStep, answers }, { blockDuringSubmission = false } = {}) {
   const db = await database(env);
   const now = Date.now();
   const savedAt = new Date(now).toISOString();
   const values = [step, furthestStep, JSON.stringify(answers), savedAt, now];
+  const guard = blockDuringSubmission
+    ? " AND NOT EXISTS (SELECT 1 FROM submissions WHERE property_id = ? AND status IN ('pending', 'done'))"
+    : '';
+  const args = blockDuringSubmission ? [propertyId] : [];
   if (Math.random() < 0.05) await db.prepare('DELETE FROM drafts WHERE saved_ms < ?').bind(now - draftRetention).run();
   const statement = revision === 0
     ? db.prepare(`INSERT INTO drafts (step, furthest, answers, saved_at, saved_ms, revision, property_id)
-        VALUES (?, ?, ?, ?, ?, 1, ?) ON CONFLICT (property_id) DO NOTHING`).bind(...values, propertyId)
+        SELECT ?, ?, ?, ?, ?, 1, ? WHERE 1${guard} ON CONFLICT (property_id) DO NOTHING`).bind(...values, propertyId, ...args)
     : db.prepare(`UPDATE drafts SET step = ?, furthest = ?, answers = ?, saved_at = ?, saved_ms = ?,
-        revision = revision + 1 WHERE property_id = ? AND revision = ?`).bind(...values, propertyId, revision);
+        revision = revision + 1 WHERE property_id = ? AND revision = ?${guard}`).bind(...values, propertyId, revision, ...args);
   return (await statement.run()).meta.changes === 1;
 }
 
@@ -173,4 +180,28 @@ export async function spendChallengeAttempt(env, id, limit = 5) {
 export async function closeChallenge(env, id) {
   const db = await database(env);
   await db.prepare('UPDATE challenges SET attempts = 99 WHERE id = ?').bind(id).run();
+}
+
+export async function ownerIntakeRecord(env, boardId, contactId) {
+  const db = await database(env);
+  return db.prepare('SELECT card_id, claimed_at FROM owner_intakes WHERE board_id = ? AND contact_id = ?')
+    .bind(boardId, contactId).first();
+}
+
+export async function claimOwnerIntake(env, boardId, contactId) {
+  const db = await database(env);
+  const now = Date.now();
+  const result = await db.prepare(
+    `INSERT INTO owner_intakes (board_id, contact_id, claimed_at) VALUES (?, ?, ?)
+     ON CONFLICT (board_id, contact_id) DO UPDATE SET claimed_at = excluded.claimed_at
+     WHERE owner_intakes.card_id IS NULL AND owner_intakes.claimed_at < ?`,
+  ).bind(boardId, contactId, now, now - 120_000).run();
+  return result.meta.changes === 1;
+}
+
+export async function recordOwnerIntake(env, boardId, contactId, cardId) {
+  const db = await database(env);
+  await db.prepare(
+    'UPDATE owner_intakes SET card_id = ? WHERE board_id = ? AND contact_id = ? AND card_id IS NULL',
+  ).bind(cardId, boardId, contactId).run();
 }

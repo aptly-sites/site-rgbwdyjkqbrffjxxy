@@ -203,3 +203,5 @@ body[data-accessibility-mode="high"] .brand img { background: #fff; }
 .turnstile { min-height: 65px; margin: 4px 0 14px; }
 label.button { cursor: pointer; }
 .control[readonly] { background: var(--pale); color: var(--muted); }
+
+.access-form > .fields { margin-bottom: 14px; }

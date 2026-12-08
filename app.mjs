@@ -14,6 +14,7 @@ const escape = (value = '') => String(value ?? '').replace(/[&<>"']/g, char => (
 const route = path => window.history.replaceState(null, '', path);
 const sessionExpired = 'Your session expired. Verify your access again to resume.';
 let state;
+let ownerIntake;
 let cases = [];
 let caseId;
 let answers = {};
@@ -21,6 +22,7 @@ let step = 0;
 let maxVisited = 0;
 let mode = 'auth';
 let stage = 0;
+let registering = window.location.pathname === '/register';
 let challenge;
 let email = '';
 let accessNote = '';
@@ -82,6 +84,7 @@ function exitScreen(note, keepEdits = true) {
   }
   clearTimeout(expiryTimer);
   state = undefined;
+  ownerIntake = undefined;
   cases = [];
   caseId = undefined;
   answers = {};
@@ -90,6 +93,7 @@ function exitScreen(note, keepEdits = true) {
   dirty = false;
   accessNote = note;
   stage = 0;
+  registering = false;
   challenge = undefined;
   email = '';
   mode = 'auth';
@@ -98,13 +102,15 @@ function exitScreen(note, keepEdits = true) {
 }
 
 function accessDescription() {
-  return [
-    'Enter the email address RedSail has for you. We will email you a verification code.',
-    'Enter the code from your email. It expires in ten minutes.',
-  ][stage];
+  if (stage === 1) return 'Enter the six-digit code from your email. It expires in ten minutes.';
+  return registering
+    ? 'Enter your name and the email address you want to use with RedSail.'
+    : 'Enter the email address RedSail has for you. We will email you a verification code.';
 }
 
 function renderAuth(focus = false) {
+  if (turnstileWidget !== undefined) window.turnstile?.remove(turnstileWidget);
+  turnstileWidget = undefined;
   main.innerHTML = `
     <div class="auth-layout">
       <section class="welcome-photo" aria-label="About owner onboarding">
@@ -115,24 +121,37 @@ function renderAuth(focus = false) {
       </section>
       <section class="auth-content" aria-labelledby="page-title">
         <div class="icon-tile">${icon('lock', 23)}</div>
-        <h1 id="page-title" tabindex="-1">${stage === 0 ? 'Owner onboarding' : 'Check your email'}</h1>
+        <h1 id="page-title" tabindex="-1">${stage === 1 ? 'Check your email' : registering ? 'Register as an owner' : 'Owner onboarding'}</h1>
         <p class="lead">${accessDescription()}</p>
         ${accessNote ? `<p class="notice info" role="status">${escape(accessNote)}</p>` : ''}
         <form class="access-form" id="access-form" novalidate>
           <p class="form-status" role="alert" tabindex="-1"></p>
-          ${stage === 0 ? `<div class="field">
+          ${stage === 0 ? `
+            ${registering ? `<div class="fields">
+              <div class="field"><label for="first-name">First name</label>
+                <input class="control" id="first-name" name="firstname" autocomplete="given-name" maxlength="100" required></div>
+              <div class="field"><label for="last-name">Last name</label>
+                <input class="control" id="last-name" name="lastname" autocomplete="family-name" maxlength="100" required></div>
+            </div>` : ''}
+            <div class="field">
               <label for="access-email">Email address</label>
               <input class="control" id="access-email" name="email" type="email" autocomplete="email" maxlength="254" required value="${escape(email)}">
             </div>
             ${turnstileSiteKey ? '<div id="turnstile" class="turnstile"></div>' : ''}
-            <div class="form-buttons"><button class="button primary wide" type="submit">Email my code ${icon('arrow')}</button></div>` :
+            <div class="form-buttons">
+              <button class="button primary wide" type="submit">${registering ? 'Register and email my code' : 'Email my code'} ${icon('arrow')}</button>
+              <button class="text-button" type="button" data-action="${registering ? 'auth-back' : 'register'}">
+                ${registering ? 'Back to sign-in' : 'Register as an owner'}
+              </button>
+            </div>` :
           `<div class="field"><label for="access-code">Verification code</label>
-            <input class="control" id="access-code" name="code" type="text" autocomplete="one-time-code" maxlength="10" required>
-            <div class="hint">If RedSail has an onboarding waiting for ${escape(email)}, a code is on its way. It can take a minute. Check your spam folder, and use the same address RedSail has on file.</div>
+            <input class="control" id="access-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required>
+            <div class="hint">If the request went through, a code is on its way to ${escape(email)}. Check your spam folder if you do not see it.</div>
           </div>
           <div class="form-buttons">
             <button class="button primary" type="submit">Verify and continue ${icon('arrow')}</button>
             <button class="text-button" type="button" data-action="auth-back">Use a different email</button>
+            <button class="text-button" type="button" data-action="register">Register as an owner</button>
           </div>`}
         </form>
       </section>
@@ -147,6 +166,7 @@ function mountTurnstile() {
   const target = document.getElementById('turnstile');
   if (!target) return;
   const render = () => {
+    if (!target.isConnected) return;
     turnstileWidget = window.turnstile.render(target, {
       sitekey: turnstileSiteKey,
       callback: token => { turnstileToken = token; },
@@ -199,8 +219,72 @@ async function showCases(next, focus = true) {
     route('/onboarding');
     renderChooser(focus);
   } else {
-    exitScreen('RedSail does not have an open onboarding for you right now. Contact RedSail if you expected one.');
+    const result = await api('owner-intake');
+    renderOwnerIntake(result.intake, focus);
   }
+}
+
+function renderOwnerIntake(intake, focus = true) {
+  ownerIntake = intake;
+  mode = 'owner-intake';
+  route('/onboarding');
+  let title;
+  let lead;
+  let content = '';
+  if (intake.status === 'open') {
+    title = 'Owner information';
+    lead = 'Confirm your legal owner or entity details so RedSail can review your onboarding.';
+    const { answers: draft } = intake.draft;
+    const field = (key, label, max, full = false) => `
+      <div class="field ${full ? 'full' : ''}">
+        <label for="owner-${key}">${label}</label>
+        <input class="control" id="owner-${key}" name="${key}" maxlength="${max}" value="${escape(draft[key])}"
+          ${key === 'legalName' ? (intake.confirmedName ? 'readonly' : 'required') : ''}>
+        <small class="field-error" id="owner-error-${key}" hidden></small>
+      </div>`;
+    content = `${intake.corrections ? `<p class="notice info">${escape(intake.corrections)}</p>` : ''}
+      <p class="muted">Verified email · ${escape(intake.email)}</p>
+      <form id="owner-intake-form" class="flow-form" novalidate>
+        ${field('legalName', 'Legal owner or entity name', 200, true)}
+        <section class="section-card">
+          <h2>Mailing address (optional)</h2>
+          <div class="fields">
+            ${field('mailingStreet', 'Street address', 200, true)}
+            ${field('mailingUnit', 'Unit or suite', 80, true)}
+            ${field('mailingCity', 'City', 100)}
+            ${field('mailingState', 'State', 100)}
+            ${field('mailingZip', 'Postal code', 30)}
+          </div>
+        </section>
+        ${intake.draft.savedAt ? '<p class="muted" role="status">Draft saved.</p>' : ''}
+        <div class="form-buttons">
+          <button type="submit" class="button primary" data-owner-action="submit">Submit owner information ${icon('arrow')}</button>
+          <button type="submit" class="button secondary" data-owner-action="draft">Save draft</button>
+        </div>
+      </form>`;
+  } else if (intake.status === 'submitted') {
+    title = intake.stage === 'Ready for review' ? 'Owner information received' : 'Owner onboarding';
+    lead = intake.stage === 'Ready for review'
+      ? 'Your owner information is ready for RedSail to review.'
+      : 'RedSail is handling your owner onboarding. Contact RedSail if you have a question.';
+  } else {
+    title = 'No linked onboarding yet';
+    lead = 'Your email is verified. If you already started onboarding with another email, ask RedSail to link your owner contact.';
+    if (intake.status === 'available') {
+      content = '<div class="form-buttons"><button class="button primary" type="button" data-action="start-owner-intake">Start owner onboarding</button></div>';
+    }
+  }
+  main.innerHTML = `<article class="message-page">
+    <h1 tabindex="-1">${title}</h1>
+    <p class="lead">${lead}</p>
+    <p class="form-status" role="alert" tabindex="-1"></p>
+    ${content}
+    <div class="form-buttons">
+      <a class="button secondary" href="/help">Contact RedSail</a>
+      <button class="text-button" type="button" data-action="exit">Sign out</button>
+    </div>
+  </article>`;
+  if (focus) focusTitle();
 }
 
 const fileTypes = '.pdf,.jpg,.jpeg,.png,.heic,.docx';
@@ -491,13 +575,19 @@ main.addEventListener('submit', event => {
       if (stage === 0) {
         email = String(formData.get('email') || '').trim();
         try {
-          ({ challenge } = await api('auth/start', { email, turnstileToken }));
+          const fields = registering ? {
+            firstname: String(formData.get('firstname') || '').trim(),
+            lastname: String(formData.get('lastname') || '').trim(),
+          } : {};
+          ({ challenge } = await api(registering ? 'auth/register' : 'auth/start', { email, turnstileToken, ...fields }));
         } catch (error) {
           if (turnstileWidget !== undefined) window.turnstile?.reset(turnstileWidget);
           turnstileToken = '';
           throw error;
         }
         stage = 1;
+        registering = false;
+        route('/');
         accessNote = '';
         renderAuth(true);
         document.getElementById('access-code')?.focus();
@@ -530,6 +620,33 @@ main.addEventListener('submit', event => {
     return;
   }
 
+  if (event.target.id === 'owner-intake-form') {
+    const form = event.target;
+    const action = event.submitter?.dataset.ownerAction === 'draft' ? 'draft' : 'submit';
+    const values = Object.fromEntries(new FormData(form));
+    run(async () => {
+      try {
+        const result = await api('owner-intake/' + action, { answers: values, revision: ownerIntake.draft.revision });
+        renderOwnerIntake(result.intake, action === 'submit');
+        if (action === 'draft') status('Draft saved.', 'info', true);
+      } catch (error) {
+        if (!error.details?.errors) throw error;
+        status(error.message);
+        for (const [key, message] of Object.entries(error.details.errors)) {
+          const input = document.getElementById('owner-' + key);
+          const hint = document.getElementById('owner-error-' + key);
+          if (!input || !hint) continue;
+          input.setAttribute('aria-invalid', 'true');
+          input.setAttribute('aria-describedby', hint.id);
+          hint.textContent = message;
+          hint.hidden = false;
+        }
+        document.getElementById('owner-' + Object.keys(error.details.errors)[0])?.focus();
+      }
+    });
+    return;
+  }
+
   if (event.target.id !== 'flow-form') return;
   const invalid = validateStep(step, state.engagement, answers);
   if (Object.keys(invalid).length) {
@@ -547,6 +664,12 @@ const conditional = new Set([
   'propertyHasAssociation', 'propertyAssociationApprovalRequired', 'propertyAssociationApprovalStatus',
 ]);
 main.addEventListener('input', event => {
+  const ownerField = event.target.closest('#owner-intake-form [aria-invalid]');
+  if (ownerField) {
+    document.getElementById(ownerField.getAttribute('aria-describedby')).hidden = true;
+    ownerField.removeAttribute('aria-invalid');
+    ownerField.removeAttribute('aria-describedby');
+  }
   const field = event.target;
   if (mode !== 'wizard' || !field.name || !field.closest('#flow-form')) return;
   answers[field.name] = field.type === 'checkbox' ? (field.checked ? 'Yes' : '') : field.value;
@@ -581,11 +704,18 @@ main.addEventListener('click', event => {
   const button = event.target.closest('[data-action]');
   if (!button || busy) return;
   const { action, key } = button.dataset;
-  if (action === 'auth-back') {
+  if (action === 'auth-back' || action === 'register') {
     stage = 0;
+    registering = action === 'register';
     challenge = undefined;
     accessNote = '';
+    route(registering ? '/register' : '/');
     renderAuth(true);
+  } else if (action === 'start-owner-intake') {
+    run(async () => {
+      const result = await api('owner-intake/start', {});
+      renderOwnerIntake(result.intake);
+    });
   } else if (action === 'correction') {
     answers[key] = answers[key] === 'Yes' ? '' : 'Yes';
     dirty = true;
@@ -627,10 +757,12 @@ main.addEventListener('click', event => {
 });
 
 const path = window.location.pathname;
-if (path === '/' || path === '/onboarding') {
+if (path === '/' || path === '/onboarding' || path === '/register') {
   try {
     ({ turnstileSiteKey } = await api('config'));
-    try {
+    if (registering) {
+      renderAuth();
+    } else try {
       await showCases((await api('cases')).cases, false);
     } catch (error) {
       if (error.status !== 401 && error.status !== 403) accessNote = 'The portal is temporarily unavailable. Try again shortly.';

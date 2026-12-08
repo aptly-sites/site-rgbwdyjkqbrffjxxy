@@ -1,4 +1,5 @@
 import { AptlyError, confirmEmailVerification } from '../../_lib/aptly.js';
+import { matchingContactIds } from '../../_lib/contact-auth.js';
 import { caseSummary, findCases } from '../../_lib/cases.js';
 import { sha256 } from '../../_lib/crypto.js';
 import { allow, closeChallenge, spendChallengeAttempt } from '../../_lib/db.js';
@@ -15,20 +16,24 @@ export const onRequest = handle('POST', async ({ request, env }) => {
   if (!(await allow(env, 'verify-ip:' + await sha256(clientAddress(request)), 30, 15 * 60_000))) throw tooMany(900);
   const challenge = await spendChallengeAttempt(env, body.challenge, 5);
   if (!challenge) throw new HttpError(403, retry);
-  if (!/^[A-Za-z0-9]{4,10}$/.test(code)) throw new HttpError(422, wrong);
+  if (!/^\d{6}$/.test(code)) throw new HttpError(422, wrong);
 
+  let contactIds;
   try {
     // A sign-in that never had a code sent still makes the same call, so the timing does not reveal it.
     const requestId = challenge.requestId || Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
     const result = await confirmEmailVerification(env, requestId, code);
-    if (!challenge.requestId) throw new HttpError(422, wrong);
-    if (result?.verified === false || result?.success === false || result?.valid === false) throw new HttpError(422, wrong);
+    const payload = result?.data ?? result;
+    if (!challenge.requestId || payload?.verified !== true) throw new HttpError(422, wrong);
+    contactIds = matchingContactIds(payload.contacts, challenge.email)
+      .filter(contactId => challenge.contactIds.includes(contactId));
+    if (!contactIds.length) throw new HttpError(422, wrong);
   } catch (error) {
     if (error instanceof AptlyError && [400, 401, 404].includes(error.status)) throw new HttpError(422, wrong);
     throw error;
   }
   await closeChallenge(env, challenge.id);
-  const { cookie, expiresAt } = await issueSession(env, request, challenge.contactIds, challenge.email);
-  const cases = (await findCases(env, challenge.contactIds)).map(caseSummary);
+  const { cookie, expiresAt } = await issueSession(env, request, contactIds, challenge.email);
+  const cases = (await findCases(env, contactIds)).map(caseSummary);
   return json({ cases, expiresAt }, 200, { 'Set-Cookie': cookie });
 });

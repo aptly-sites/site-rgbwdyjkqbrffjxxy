@@ -109,7 +109,7 @@ function accessDescription() {
 }
 
 function renderAuth(focus = false) {
-  if (turnstileWidget !== undefined) window.turnstile?.remove(turnstileWidget);
+  if (turnstileWidget !== undefined) window.turnstile?.remove?.(turnstileWidget);
   turnstileWidget = undefined;
   main.innerHTML = `
     <div class="auth-layout">
@@ -137,7 +137,7 @@ function renderAuth(focus = false) {
               <label for="access-email">Email address</label>
               <input class="control" id="access-email" name="email" type="email" autocomplete="email" maxlength="254" required value="${escape(email)}">
             </div>
-            ${turnstileSiteKey ? '<div id="turnstile" class="turnstile"></div>' : ''}
+            ${turnstileSiteKey ? '<div id="turnstile-container" class="turnstile"></div>' : ''}
             <div class="form-buttons">
               <button class="button primary wide" type="submit">${registering ? 'Register and email my code' : 'Email my code'} ${icon('arrow')}</button>
               <button class="text-button" type="button" data-action="${registering ? 'auth-back' : 'register'}">
@@ -163,17 +163,17 @@ function renderAuth(focus = false) {
 function mountTurnstile() {
   turnstileToken = '';
   turnstileWidget = undefined;
-  const target = document.getElementById('turnstile');
+  const target = document.getElementById('turnstile-container');
   if (!target) return;
   const render = () => {
-    if (!target.isConnected) return;
+    if (!target.isConnected || typeof window.turnstile?.render !== 'function') return;
     turnstileWidget = window.turnstile.render(target, {
       sitekey: turnstileSiteKey,
       callback: token => { turnstileToken = token; },
       'expired-callback': () => { turnstileToken = ''; },
     });
   };
-  if (window.turnstile) {
+  if (typeof window.turnstile?.render === 'function') {
     render();
   } else if (!document.getElementById('turnstile-script')) {
     const script = document.createElement('script');
@@ -581,7 +581,7 @@ main.addEventListener('submit', event => {
           } : {};
           ({ challenge } = await api(registering ? 'auth/register' : 'auth/start', { email, turnstileToken, ...fields }));
         } catch (error) {
-          if (turnstileWidget !== undefined) window.turnstile?.reset(turnstileWidget);
+          if (turnstileWidget !== undefined) window.turnstile?.reset?.(turnstileWidget);
           turnstileToken = '';
           throw error;
         }

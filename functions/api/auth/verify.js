@@ -1,4 +1,4 @@
-import { AptlyError, confirmEmailVerification } from '../../_lib/aptly.js';
+import { AptlyError, confirmEmailVerification, contactsByEmail } from '../../_lib/aptly.js';
 import { matchingContactIds } from '../../_lib/contact-auth.js';
 import { caseSummary, findCases } from '../../_lib/cases.js';
 import { sha256 } from '../../_lib/crypto.js';
@@ -25,8 +25,12 @@ export const onRequest = handle('POST', async ({ request, env }) => {
     const result = await confirmEmailVerification(env, requestId, code);
     const payload = result?.data ?? result;
     if (!challenge.requestId || payload?.verified !== true) throw new HttpError(422, wrong);
-    contactIds = matchingContactIds(payload.contacts, challenge.email)
-      .filter(contactId => challenge.contactIds.includes(contactId));
+    // Aptly confirms the contact IDs but may omit their email fields.
+    const verifiedIds = new Set(Array.isArray(payload.contacts) ? payload.contacts.map(contact => contact?._id) : []);
+    const boundIds = challenge.contactIds.filter(contactId => verifiedIds.has(contactId));
+    if (!boundIds.length) throw new HttpError(422, wrong);
+    const currentIds = new Set(matchingContactIds(await contactsByEmail(env, challenge.email), challenge.email));
+    contactIds = boundIds.filter(contactId => currentIds.has(contactId));
     if (!contactIds.length) throw new HttpError(422, wrong);
   } catch (error) {
     if (error instanceof AptlyError && [400, 401, 404].includes(error.status)) throw new HttpError(422, wrong);

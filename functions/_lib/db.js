@@ -166,6 +166,24 @@ export async function fillChallenge(env, id, requestId, contactIds) {
   await db.prepare('UPDATE challenges SET request_id = ?, contact_ids = ? WHERE id = ?').bind(requestId, JSON.stringify(contactIds), id).run();
 }
 
+export async function resendableChallenge(env, id, since) {
+  const db = await database(env);
+  return db.prepare('SELECT email, created FROM challenges WHERE id = ? AND attempts < 99 AND created > ?')
+    .bind(id, since).first();
+}
+
+export async function replaceChallenge(env, previousId, id, now, expires, since) {
+  const db = await database(env);
+  const [created] = await db.batch([
+    db.prepare(`INSERT INTO challenges (id, attempts, created, expires, request_id, contact_ids, email)
+       SELECT ?, 0, ?, ?, NULL, '[]', email FROM challenges
+       WHERE id = ? AND attempts < 99 AND created > ?`).bind(id, now, expires, previousId, since),
+    db.prepare('UPDATE challenges SET attempts = 99 WHERE id = ? AND EXISTS (SELECT 1 FROM challenges WHERE id = ?)')
+      .bind(previousId, id),
+  ]);
+  return created.meta.changes === 1;
+}
+
 /** Spends one attempt. Returns the challenge, or null when it is unknown, expired, used up or already closed. */
 export async function spendChallengeAttempt(env, id, limit = 5) {
   const db = await database(env);

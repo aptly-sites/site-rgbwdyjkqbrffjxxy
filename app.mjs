@@ -24,6 +24,8 @@ let mode = 'auth';
 let stage = 0;
 let registering = window.location.pathname === '/register';
 let challenge;
+let resendAt = 0;
+let resendTimer;
 let email = '';
 let accessNote = '';
 let errors = {};
@@ -42,7 +44,9 @@ async function api(path, body) {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw Object.assign(new Error(data.message), { status: response.status, details: data.details });
+  if (!response.ok) throw Object.assign(new Error(data.message), {
+    status: response.status, details: data.details, retryAfter: Number(response.headers.get('Retry-After')) || 0,
+  });
   if (data.expiresAt) watchSession(data.expiresAt);
   return data;
 }
@@ -150,14 +154,40 @@ function renderAuth(focus = false) {
           </div>
           <div class="form-buttons">
             <button class="button primary" type="submit">Verify and continue ${icon('arrow')}</button>
+            <button class="button secondary" type="button" data-action="resend-code" aria-describedby="resend-wait" disabled>Resend code</button>
             <button class="text-button" type="button" data-action="auth-back">Use a different email</button>
             <button class="text-button" type="button" data-action="register">Register as an owner</button>
-          </div>`}
+          </div>
+          <p id="resend-wait" class="muted" hidden></p>`}
         </form>
       </section>
     </div>`;
   if (stage === 0) mountTurnstile();
+  refreshResendControl();
   if (focus) focusTitle();
+}
+
+function refreshResendControl() {
+  clearTimeout(resendTimer);
+  const button = main.querySelector('[data-action="resend-code"]');
+  const wait = document.getElementById('resend-wait');
+  if (!button || !wait) return;
+  const seconds = Math.max(0, Math.ceil((resendAt - Date.now()) / 1000));
+  button.disabled = busy || seconds > 0;
+  wait.hidden = seconds === 0;
+  wait.textContent = seconds ? `You can request another code in ${seconds}s.` : '';
+  if (seconds) resendTimer = setTimeout(refreshResendControl, 1000);
+}
+
+function showCodeEntry(nextChallenge, note = '') {
+  challenge = nextChallenge;
+  resendAt = Date.now() + 60_000;
+  stage = 1;
+  registering = false;
+  accessNote = note;
+  route('/');
+  renderAuth(true);
+  document.getElementById('access-code')?.focus();
 }
 
 function mountTurnstile() {
@@ -507,6 +537,7 @@ function renderInfo(path) {
 function setBusy(active) {
   busy = active;
   main.querySelectorAll('button, input, select, textarea').forEach(control => { control.disabled = active; });
+  refreshResendControl();
 }
 
 function showErrors(nextErrors, relatedStep = step) {
@@ -579,21 +610,17 @@ main.addEventListener('submit', event => {
             firstname: String(formData.get('firstname') || '').trim(),
             lastname: String(formData.get('lastname') || '').trim(),
           } : {};
-          ({ challenge } = await api(registering ? 'auth/register' : 'auth/start', { email, turnstileToken, ...fields }));
+          const result = await api(registering ? 'auth/register' : 'auth/start', { email, turnstileToken, ...fields });
+          showCodeEntry(result.challenge);
         } catch (error) {
           if (turnstileWidget !== undefined) window.turnstile?.reset?.(turnstileWidget);
           turnstileToken = '';
           throw error;
         }
-        stage = 1;
-        registering = false;
-        route('/');
-        accessNote = '';
-        renderAuth(true);
-        document.getElementById('access-code')?.focus();
         return;
       }
       const result = await api('auth/verify', { challenge, code: String(formData.get('code') || '').trim() });
+      clearTimeout(resendTimer);
       accessNote = '';
       stage = 0;
       const resumeId = recovery?.id;
@@ -711,6 +738,17 @@ main.addEventListener('click', event => {
     accessNote = '';
     route(registering ? '/register' : '/');
     renderAuth(true);
+  } else if (action === 'resend-code') {
+    if (Date.now() < resendAt) return;
+    run(async () => {
+      try {
+        const result = await api('auth/resend', { challenge });
+        showCodeEntry(result.challenge, 'We requested another code. Use the newest email.');
+      } catch (error) {
+        if (error.status === 429 && error.retryAfter) resendAt = Date.now() + error.retryAfter * 1000;
+        throw error;
+      }
+    });
   } else if (action === 'start-owner-intake') {
     run(async () => {
       const result = await api('owner-intake/start', {});

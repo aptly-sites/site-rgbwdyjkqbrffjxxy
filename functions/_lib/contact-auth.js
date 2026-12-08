@@ -1,10 +1,12 @@
 import { AptlyError, contactsByEmail, saveContact, startEmailVerification } from './aptly.js';
 import { randomId, sha256 } from './crypto.js';
-import { allow, createChallenge, fillChallenge } from './db.js';
+import { allow, createChallenge, fillChallenge, replaceChallenge, resendableChallenge } from './db.js';
 import { HttpError, clientAddress, json, readJson, tooMany } from './http.js';
 import { checkTurnstile } from './turnstile.js';
 
 const minutes = count => count * 60_000;
+const resendDelay = 60_000;
+const requestLifetime = minutes(15);
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function matchingContactIds(contacts, email) {
@@ -46,6 +48,11 @@ async function deliver(env, challenge, email, registration) {
   }
 }
 
+async function checkSendLimits(env, addressHash, emailHash) {
+  if (!(await allow(env, 'start-ip:' + addressHash, 10, requestLifetime)) ||
+      !(await allow(env, 'start-email:' + emailHash, 3, requestLifetime))) throw tooMany(900);
+}
+
 export async function startContactAuth({ request, env, waitUntil }, register = false) {
   if (!env.APTLY_API_TOKEN) throw new HttpError(503, 'The owner portal is not configured yet.');
   const body = await readJson(request, 4000);
@@ -57,8 +64,7 @@ export async function startContactAuth({ request, env, waitUntil }, register = f
 
   const emailHash = await sha256(email);
   const addressHash = await sha256(address);
-  if (!(await allow(env, 'start-ip:' + addressHash, 10, minutes(15))) ||
-      !(await allow(env, 'start-email:' + emailHash, 3, minutes(15)))) throw tooMany(900);
+  await checkSendLimits(env, addressHash, emailHash);
   if (register) {
     if (!(await allow(env, 'register-ip:' + addressHash, 3, minutes(15))) ||
         !(await allow(env, 'register-email:' + emailHash, 1, minutes(15)))) throw tooMany(900);
@@ -67,5 +73,29 @@ export async function startContactAuth({ request, env, waitUntil }, register = f
   const challenge = randomId();
   await createChallenge(env, challenge, email, Date.now() + minutes(10));
   waitUntil(deliver(env, challenge, email, registration));
+  return json({ challenge });
+}
+
+/** A resend carries forward the existing challenge’s address and security check. */
+export async function resendContactAuth({ request, env, waitUntil }) {
+  if (!env.APTLY_API_TOKEN) throw new HttpError(503, 'The owner portal is not configured yet.');
+  const { challenge: previousId } = await readJson(request, 4000);
+  const restart = new HttpError(403, 'Start a new verification to receive another code.');
+  if (typeof previousId !== 'string' || !/^[A-Za-z0-9_-]{24}$/.test(previousId)) throw restart;
+
+  const now = Date.now();
+  const since = now - requestLifetime;
+  const previous = await resendableChallenge(env, previousId, since);
+  if (!previous) throw restart;
+  const wait = Math.ceil((previous.created + resendDelay - now) / 1000);
+  if (wait > 0) throw tooMany(wait);
+
+  const emailHash = await sha256(previous.email);
+  if (!(await allow(env, 'start-gap:' + emailHash, 1, resendDelay))) throw tooMany(60);
+  await checkSendLimits(env, await sha256(clientAddress(request)), emailHash);
+
+  const challenge = randomId();
+  if (!(await replaceChallenge(env, previousId, challenge, now, now + minutes(10), since))) throw restart;
+  waitUntil(deliver(env, challenge, previous.email, null));
   return json({ challenge });
 }
